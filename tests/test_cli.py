@@ -48,3 +48,24 @@ class CrashRecoveryTests(unittest.TestCase):
         state = json.loads(self.command("inspect").stdout)
         self.assertEqual(state["status"], "COMPLETED")
         self.assertEqual([s["attempt"] for s in state["steps"].values()], [1, 1, 1])
+
+    def test_dag_restart_does_not_repeat_committed_branches(self):
+        stopped = self.command("dag-demo", "--run-id", "dag", "--crash-after", "lookup")
+        self.assertEqual(stopped.returncode, 75, stopped.stderr)
+        state = json.loads(self.command("inspect", "--run-id", "dag").stdout)
+        completed = {sid: s["attempt"] for sid, s in state["steps"].items()
+                     if s["status"] == "COMPLETED"}
+        self.assertIn("lookup", completed)
+        resumed = self.command("dag-demo", "--run-id", "dag")
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        after = json.loads(self.command("inspect", "--run-id", "dag").stdout)
+        self.assertEqual(after["status"], "COMPLETED")
+        self.assertEqual({sid: after["steps"][sid]["attempt"] for sid in completed}, completed)
+
+    def test_cancel_crashed_dag(self):
+        stopped = self.command("dag-demo", "--run-id", "cancel", "--crash-before", "lookup")
+        self.assertEqual(stopped.returncode, 75, stopped.stderr)
+        cancelled = self.command("cancel", "--run-id", "cancel")
+        self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+        self.assertEqual(json.loads(cancelled.stdout)["status"], "CANCELLED")
+        self.assertEqual(self.command("dag-demo", "--run-id", "cancel").returncode, 3)

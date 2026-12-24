@@ -1,0 +1,19 @@
+{
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.16",
+  "seed": 2027,
+  "fault_scenarios": 100,
+  "steps_per_workflow": 8,
+  "workers": 4,
+  "injected_faults": {
+    "before_commit": 46,
+    "after_commit": 54
+  },
+  "matching_reference_outputs": 100,
+  "committed_steps_repeated": 0,
+  "restart_from_scratch_step_starts": 800,
+  "resume_step_starts": 383,
+  "avoided_step_starts": 417,
+  "avoided_step_starts_pct": 52.125,
+  "fault_model": "Coordinator exception before or after commit; actual subprocess exits are covered separately by unit tests."
+}

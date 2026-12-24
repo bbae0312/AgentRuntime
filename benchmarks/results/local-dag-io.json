@@ -1,0 +1,20 @@
+{
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.16",
+  "runs_per_mode": 30,
+  "steps_per_run": 6,
+  "branches": 4,
+  "parallel_workers": 4,
+  "simulated_io_ms_per_branch": 10.0,
+  "database": "SQLite WAL, synchronous FULL",
+  "sequential": {
+    "median_ms": 46.18628250000256,
+    "p95_ms": 57.0284380000885
+  },
+  "parallel": {
+    "median_ms": 15.408634500090557,
+    "p95_ms": 20.513142000027074
+  },
+  "median_speedup": 2.9974286494842306,
+  "outputs_equal": true
+}

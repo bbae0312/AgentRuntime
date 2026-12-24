@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from .model import encode
+from .model import RunCancelledError, encode
 
 
 SCHEMA = """
@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS events (
     occurred_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_by_run ON events(run_id, seq);
+CREATE INDEX IF NOT EXISTS events_by_step ON events(run_id, step_id, kind, seq);
+-- Additive migration: older databases retain their runs, steps and events.
+CREATE TABLE IF NOT EXISTS run_cancellations (
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+    finalized INTEGER NOT NULL DEFAULT 0 CHECK (finalized IN (0, 1))
+);
 """
 
 
@@ -125,13 +131,24 @@ class Journal:
             row = self._step(run_id, step_id)
             if row["status"] == "COMPLETED":
                 raise JournalError("Completed steps cannot be started again")
-            blocked = self.db.execute(
-                """SELECT 1 FROM steps WHERE run_id = ? AND position < ?
-                   AND status != 'COMPLETED' LIMIT 1""",
-                (run_id, row["position"]),
-            ).fetchone()
-            if blocked:
-                raise JournalError("Previous steps are incomplete")
+            if self.cancellation(run_id) is not None:
+                raise RunCancelledError("Workflow cancellation requested")
+            definition = json.loads(self.db.execute(
+                "SELECT definition_json FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()[0])
+            if "dependencies" in definition:
+                deps = definition["dependencies"][step_id]
+                for dep in deps:
+                    if self._step(run_id, dep)["status"] != "COMPLETED":
+                        raise JournalError("Dependency is incomplete: " + dep)
+            else:
+                blocked = self.db.execute(
+                    """SELECT 1 FROM steps WHERE run_id = ? AND position < ?
+                       AND status != 'COMPLETED' LIMIT 1""",
+                    (run_id, row["position"]),
+                ).fetchone()
+                if blocked:
+                    raise JournalError("Previous steps are incomplete")
             attempt = row["attempt"] + 1
             self.db.execute(
                 """UPDATE steps SET status = 'RUNNING', attempt = ?
@@ -158,11 +175,63 @@ class Journal:
         self._finish_step(run_id, step_id, attempt, "COMPLETED",
                           {"result": json.loads(result_json)}, result_json)
 
-    def fail_step(self, run_id, step_id, attempt, error):
-        self._finish_step(run_id, step_id, attempt, "FAILED", {"error": error})
+    def fail_step(self, run_id, step_id, attempt, error, retryable=False, retry_at=None):
+        self._finish_step(run_id, step_id, attempt, "FAILED",
+                          {"error": error, "retryable": retryable, "retry_at": retry_at})
+
+    def last_failure(self, run_id, step_id, attempt):
+        row = self.db.execute(
+            """SELECT payload_json FROM events WHERE run_id = ? AND step_id = ?
+               AND kind = 'STEP_FAILED' AND attempt = ? ORDER BY seq DESC LIMIT 1""",
+            (run_id, step_id, attempt),
+        ).fetchone()
+        return json.loads(row[0]) if row is not None else None
+
+    def cancellation(self, run_id):
+        row = self.db.execute(
+            "SELECT finalized FROM run_cancellations WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        return None if row is None else bool(row[0])
+
+    def request_cancel(self, run_id):
+        with self.transaction():
+            run = self.db.execute("SELECT status FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if run is None:
+                raise JournalError("Unknown run: " + run_id)
+            if run["status"] == "COMPLETED":
+                return False
+            inserted = self.db.execute(
+                "INSERT OR IGNORE INTO run_cancellations(run_id) VALUES (?)", (run_id,)
+            )
+            if inserted.rowcount:
+                self._event(run_id, "RUN_CANCEL_REQUESTED", {})
+            return True
+
+    def finalize_cancel(self, run_id):
+        """Call only with the exclusive run lock and no executing steps."""
+        with self.transaction():
+            if self.cancellation(run_id) is not False:
+                return
+            running = self.db.execute(
+                "SELECT step_id, attempt FROM steps WHERE run_id = ? AND status = 'RUNNING'",
+                (run_id,),
+            ).fetchall()
+            for row in running:
+                self.db.execute(
+                    "UPDATE steps SET status = 'FAILED' WHERE run_id = ? AND step_id = ?",
+                    (run_id, row["step_id"]),
+                )
+                self._event(run_id, "STEP_FAILED", {
+                    "error": "Cancelled with uncommitted attempt",
+                    "retryable": False, "retry_at": None,
+                }, row["step_id"], row["attempt"])
+            self.db.execute("UPDATE run_cancellations SET finalized = 1 WHERE run_id = ?", (run_id,))
+            self._event(run_id, "RUN_CANCELLED", {})
 
     def complete_run(self, run_id):
         with self.transaction():
+            if self.cancellation(run_id) is not None:
+                raise RunCancelledError("Workflow cancellation requested")
             if self.db.execute(
                 "SELECT 1 FROM steps WHERE run_id = ? AND status != 'COMPLETED'",
                 (run_id,),
@@ -196,9 +265,12 @@ class Journal:
             steps = self.db.execute(
                 "SELECT * FROM steps WHERE run_id = ? ORDER BY position", (run_id,)
             ).fetchall()
+            cancellation = self.cancellation(run_id)
+            status = run["status"] if cancellation is None else (
+                "CANCELLED" if cancellation else "CANCELLING")
             result = {
                 "run_id": run_id, "workflow": json.loads(run["definition_json"]),
-                "input": json.loads(run["input_json"]), "status": run["status"],
+                "input": json.loads(run["input_json"]), "status": status,
                 "steps": {r["step_id"]: {"status": r["status"], "attempt": r["attempt"],
                            "result": json.loads(r["result_json"]) if r["result_json"] is not None else None}
                           for r in steps},
@@ -225,6 +297,10 @@ def replay(run_id, events):
             }
         elif kind == "RUN_COMPLETED":
             state["status"] = "COMPLETED"
+        elif kind == "RUN_CANCEL_REQUESTED":
+            state["status"] = "CANCELLING"
+        elif kind == "RUN_CANCELLED":
+            state["status"] = "CANCELLED"
         elif kind in ("STEP_STARTED", "STEP_FAILED", "STEP_COMPLETED"):
             step = state["steps"][event["step_id"]]
             step["status"] = {"STEP_STARTED": "RUNNING", "STEP_FAILED": "FAILED",
