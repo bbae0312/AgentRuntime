@@ -141,3 +141,56 @@ The runtime supports a single host and thread-based concurrency, especially usef
 The database is stored under `out/` by default. Keep confidential requests, responses and error messages out of demo databases and public repositories. Bump the workflow version when its implementation or contract changes. A run ID binds to its definition and input.
 
 See [the design notes](docs/design.md) for the protocol, invariants and next milestones.
+
+## Runtime performance
+
+Workflow definitions are immutable for a registered run.
+The journal now caches decoded definitions per run ID,
+avoiding repeated SQLite reads and JSON deserialization
+during step admission.
+
+Dependency checks, cancellation checks, and transactional
+state updates remain in place.
+
+### Scale benchmark
+
+macOS ARM64, Python 3.12, four workers.
+Median of five runs using independent no-op steps.
+
+| Steps | Before | After | Speedup |
+|---:|---:|---:|---:|
+| 100 | 20.08 ms | 14.97 ms | 1.34x |
+| 500 | 82.15 ms | 58.77 ms | 1.40x |
+| 1,000 | 226.72 ms | 111.59 ms | 2.03x |
+| 5,000 | 3,327.06 ms | 559.06 ms | 5.95x |
+
+Reproduce the benchmark:
+
+```bash
+python3 benchmarks/scale_benchmark.py out/scale.json
+```
+
+Raw measurements are available in `benchmarks/results/`.
+
+These results measure local runtime overhead on a synthetic
+workload, not LLM inference speed or distributed throughput.
+
+### Execution statistics
+
+```bash
+python3 -m agent_runtime stats --run-id first
+```
+
+Reports persisted run status, step counts, total attempts,
+repeated attempts, and completion percentage.
+
+### Live model recovery
+
+Validated a local Qwen3 8B workflow using Ollama.
+The process was deliberately terminated after committing
+the planner result. Restarting the workflow reused the
+persisted plan and completed the remaining steps.
+
+All four steps completed with one attempt each.
+This validates recovery at the tested commit boundary,
+not exactly-once execution of external services.
