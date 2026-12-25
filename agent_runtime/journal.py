@@ -56,6 +56,7 @@ class Journal:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), timeout=10, isolation_level=None)
         self.db.row_factory = sqlite3.Row
+        self._definitions = {}
         try:
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.execute("PRAGMA journal_mode = WAL")
@@ -126,6 +127,18 @@ class Journal:
             return True, json.loads(row["result_json"])
         return False, None
 
+    def _definition(self, run_id):
+        """Cache immutable workflow definitions for this journal session."""
+        if run_id not in self._definitions:
+            row = self.db.execute(
+                "SELECT definition_json FROM runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                raise JournalError("Unknown run: " + run_id)
+            self._definitions[run_id] = json.loads(row[0])
+        return self._definitions[run_id]
+
     def start_step(self, run_id, step_id):
         with self.transaction():
             row = self._step(run_id, step_id)
@@ -133,9 +146,7 @@ class Journal:
                 raise JournalError("Completed steps cannot be started again")
             if self.cancellation(run_id) is not None:
                 raise RunCancelledError("Workflow cancellation requested")
-            definition = json.loads(self.db.execute(
-                "SELECT definition_json FROM runs WHERE run_id = ?", (run_id,)
-            ).fetchone()[0])
+            definition = self._definition(run_id)
             if "dependencies" in definition:
                 deps = definition["dependencies"][step_id]
                 for dep in deps:

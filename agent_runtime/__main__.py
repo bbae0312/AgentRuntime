@@ -8,6 +8,7 @@ from .journal import JournalError
 from .model import RunCancelledError
 from .runtime import Runtime, RunBusyError, StepExecutionError
 from .tools import OllamaClient
+from .stats import summarize_run
 
 
 def main(argv=None):
@@ -31,7 +32,7 @@ def main(argv=None):
     dag.add_argument("--ollama-model", help="Opt in to real Ollama planner and summary calls")
     dag.add_argument("--ollama-url", default="http://127.0.0.1:11434")
 
-    for command in ("inspect", "events", "cancel"):
+    for command in ("inspect", "events", "cancel", "stats"):
         item = sub.add_parser(command)
         item.add_argument("--run-id", default="demo")
     args = parser.parse_args(argv)
@@ -55,6 +56,8 @@ def main(argv=None):
             }, inject)
         elif args.command == "inspect":
             result = runtime.inspect(args.run_id)
+        elif args.command == "stats":
+            result = summarize_run(runtime.inspect(args.run_id))
         elif args.command == "cancel":
             result = runtime.cancel(args.run_id)
         else:
