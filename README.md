@@ -13,6 +13,7 @@ python3 -m unittest discover -s tests -v
 python3 -m agent_runtime dag-demo --run-id first --workers 4
 python3 -m agent_runtime inspect --run-id first
 python3 -m agent_runtime events --run-id first
+python3 -m agent_runtime profile --run-id first
 ```
 
 The offline example has a planner, two independent tools (a document lookup and synthetic incident signals), and a final summary. It does not call a real model or read production telemetry.
@@ -183,6 +184,23 @@ python3 -m agent_runtime stats --run-id first
 
 Reports persisted run status, step counts, total attempts,
 repeated attempts, and completion percentage.
+
+### Find the critical path
+
+Run `python3 -m agent_runtime profile --run-id first` after the quick start.
+The command reads committed events without running any steps. For example,
+if planning takes 2 ms, two parallel tools take 5 and 8 ms, and the summary
+takes 3 ms, total work is 18 ms. The longest dependency chain takes 13 ms.
+
+The report pairs journal timestamps by step and attempt, sums successful
+and failed attempts, and excludes gaps between attempts. Times include
+coordinator overhead and can be affected by clock changes. They measure
+observed work. Scheduling contention and retry delays can extend wall time.
+
+The profiler visits committed steps in completion order and keeps one
+predecessor per step. This takes O(events + steps + dependencies) time.
+For incomplete runs or attempts with unmatched or reversed timestamps,
+`critical_path` is null. Check `unmeasured_attempts` before comparing runs.
 
 ### Live model recovery
 
