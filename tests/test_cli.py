@@ -42,6 +42,21 @@ class CrashRecoveryTests(unittest.TestCase):
         starts = [(e["step_id"], e["attempt"]) for e in events if e["kind"] == "STEP_STARTED"]
         self.assertEqual(starts, [("plan", 1), ("lookup", 1), ("lookup", 2), ("summarize", 1)])
 
+        report = self.command("profile", "--run-id", "before")
+        self.assertEqual(report.returncode, 0, report.stderr)
+        profile = json.loads(report.stdout)
+        self.assertEqual(profile["unmeasured_attempts"], 1)
+        self.assertIsNone(profile["critical_path"])
+        self.assertEqual(events, json.loads(self.command("events", "--run-id", "before").stdout))
+
+    def test_profile_reads_the_completed_sequential_workflow(self):
+        self.assertEqual(self.command("demo").returncode, 0)
+        report = self.command("profile")
+        self.assertEqual(report.returncode, 0, report.stderr)
+        profile = json.loads(report.stdout)
+        self.assertEqual(profile["critical_path"]["steps"], ["plan", "lookup", "summarize"])
+        self.assertEqual(profile["critical_path"]["duration_ms"], profile["total_work_ms"])
+
     def test_crash_after_final_step_before_run_completion(self):
         self.assertEqual(self.command("demo", "--crash-after", "summarize").returncode, 75)
         self.assertEqual(self.command("demo").returncode, 0)
