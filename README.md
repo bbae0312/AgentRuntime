@@ -81,6 +81,23 @@ By default a failed step can be manually retried on a later invocation. An expli
 
 `StepContext` exposes a cooperative deadline and cancellation check. A result returned after its deadline is rejected. Arbitrary Python functions cannot be forcibly terminated safely. The optional `CommandTool` adapter executes trusted, preconfigured argv with JSON input/output and a subprocess timeout, without a shell.
 
+### Spread retries after a shared failure
+
+Use `RetryPolicy(max_attempts=4, initial_delay=1, multiplier=2, max_delay=3, jitter="full")`
+when parallel steps share a dependency that can become overloaded. After
+each eligible failure, the coordinator draws once from zero to the capped
+exponential delay. The three retry windows in this example end at 1, 2 and
+3 seconds. This can spread simultaneous retries, though a draw can be near
+zero. The attempt budget still limits retries.
+
+The failure event stores the sampled absolute `retry_at` in SQLite. A new
+coordinator waits only for the remaining time. Recovery depends on the wall
+clock. The default `jitter="none"` preserves deterministic backoff and the
+existing journal definition. Use a new run ID when changing policy.
+
+Run `python -m unittest discover -s tests -p test_jitter.py -v` to simulate
+an interruption during backoff with a controlled clock and random source.
+
 ## Architecture
 
 ```mermaid

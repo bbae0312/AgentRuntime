@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 import json
 from math import isfinite
+from random import uniform
 from threading import Event
 from time import monotonic
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -30,8 +31,11 @@ class RetryPolicy:
     initial_delay: float = 0.1
     multiplier: float = 2.0
     max_delay: float = 5.0
+    jitter: str = "none"
 
     def __post_init__(self):
+        if self.jitter not in ("none", "full"):
+            raise ValueError("jitter must be 'none' or 'full'")
         if type(self.max_attempts) is not int or self.max_attempts < 1:
             raise ValueError("max_attempts must be a positive integer")
         for name in ("initial_delay", "multiplier", "max_delay"):
@@ -45,9 +49,17 @@ class RetryPolicy:
         if self.initial_delay == 0:
             return 0.0
         try:
-            return min(self.max_delay, self.initial_delay * self.multiplier ** (failed_attempt - 1))
+            cap = min(self.max_delay, self.initial_delay * self.multiplier ** (failed_attempt - 1))
         except OverflowError:
-            return self.max_delay
+            cap = self.max_delay
+        return uniform(0.0, cap) if self.jitter == "full" else cap
+
+    def definition(self):
+        policy = asdict(self)
+        # Journals written before jitter was introduced omit this field.
+        if self.jitter == "none":
+            del policy["jitter"]
+        return policy
 
 
 @dataclass(frozen=True)
@@ -169,7 +181,7 @@ class Workflow:
             definition["dependencies"] = self.dependencies
         policies = {
             step.id: {
-                "retry": asdict(step.retry) if step.retry is not None else None,
+                "retry": step.retry.definition() if step.retry is not None else None,
                 "timeout_seconds": step.timeout_seconds,
             }
             for step in self.steps
